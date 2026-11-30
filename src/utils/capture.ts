@@ -16,6 +16,7 @@ import {
   YOUTUBE_CARD_H_PAD,
   YOUTUBE_CARD_V_CHROME
 } from './mediaSize';
+import { createCloudId } from './cloudSync';
 
 const INBOX_KEY = 'reftha_inbox_v1';
 
@@ -37,7 +38,7 @@ export function saveInbox(items: CanvasCard[]): void {
   }
 }
 
-const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+const newId = (prefix: string) => createCloudId(prefix);
 
 export function isYouTubeInput(text: string): boolean {
   return Boolean(parseYouTubeUrl(text).videoId) && /youtu|<iframe/i.test(text);

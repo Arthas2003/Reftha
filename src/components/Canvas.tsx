@@ -14,6 +14,7 @@ import { NoteCard } from './cards/NoteCard';
 import { ColorSwatchCard } from './cards/ColorSwatchCard';
 import { TextCard } from './cards/TextCard';
 import { buildCardFromText, buildImageCard, extractImageUrlFromHtml } from '../utils/capture';
+import { createCloudId } from '../utils/cloudSync';
 import {
   calculateDragSnap,
   calculateResizeSnap,
@@ -293,7 +294,7 @@ export const Canvas: React.FC<Props> = ({
   const handleGroupSelected = useCallback(() => {
     if (selectedCards.length < 2 || !onUpdateCards) return;
     onPushUndoSnapshot?.(cards);
-    const newGroupId = `group-${Date.now()}`;
+    const newGroupId = createCloudId('grp');
     const updated = selectedCards.map((c) => ({ ...c, groupId: newGroupId }));
     onUpdateCards(updated);
     setContextMenu(null);
@@ -520,7 +521,7 @@ export const Canvas: React.FC<Props> = ({
     if (activeTool === 'text') {
       onPushUndoSnapshot?.(cards);
       const pos = screenToCanvas(e.clientX, e.clientY);
-      const newTextId = `card-text-${Date.now()}`;
+      const newTextId = createCloudId('text');
       const newTextCard: TextCardData = {
         id: newTextId,
         type: 'text',

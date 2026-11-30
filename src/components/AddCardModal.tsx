@@ -15,6 +15,7 @@ import {
   readFileAsDataUrl,
   resolveImageInput
 } from '../utils/capture';
+import { createCloudId } from '../utils/cloudSync';
 import {
   computeMediaCardDimensions,
   getImageDimensions,
@@ -374,7 +375,7 @@ export const AddCardModal: React.FC<Props> = ({
 
     const timestampSec = ytMinutes * 60 + ytSeconds;
     const base = {
-      id: `card-${Date.now()}`,
+      id: createCloudId('card'),
       x: canvasCenter.x,
       y: canvasCenter.y,
       createdAt: Date.now()

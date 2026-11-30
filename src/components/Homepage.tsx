@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Check,
+  Cloud,
   Download,
   ExternalLink,
   FileText,
@@ -10,16 +11,19 @@ import {
   Image as ImageIcon,
   Inbox,
   LayoutGrid,
+  LogOut,
   Paperclip,
   Play,
   Plus,
   Search,
   Settings,
   Trash2,
+  Upload,
   Video,
   X
 } from 'lucide-react';
 import type { Board, CanvasCard } from '../types';
+import type { SyncStatus } from '../App';
 import { useLiquidGlass } from '../utils/liquidGlass';
 import { CardThumb } from './CardThumb';
 import { GlassSelect } from './GlassSelect';
@@ -45,6 +49,15 @@ interface Props {
   onMoveInboxItem: (itemId: string, boardId: string) => void;
   onDeleteInboxItem: (itemId: string) => void;
   onExportData: () => void;
+  cloudUser?: { id: string; email?: string; name?: string } | null;
+  syncStatus?: SyncStatus;
+  canUseCloud?: boolean;
+  hasLocalData?: boolean;
+  profileName?: string;
+  onUpdateProfileName?: (name: string) => void;
+  onOpenAuth?: () => void;
+  onSignOut?: () => void;
+  onImportLocalToCloud?: () => void;
 }
 
 /* ---------- small shared pieces ---------- */
@@ -127,7 +140,16 @@ export const Homepage: React.FC<Props> = ({
   onCapture,
   onMoveInboxItem,
   onDeleteInboxItem,
-  onExportData
+  onExportData,
+  cloudUser = null,
+  syncStatus = 'local',
+  canUseCloud = false,
+  hasLocalData = false,
+  profileName: profileNameProp,
+  onUpdateProfileName,
+  onOpenAuth,
+  onSignOut,
+  onImportLocalToCloud
 }) => {
   const { settings, updateSettings } = useLiquidGlass();
 
@@ -144,7 +166,8 @@ export const Homepage: React.FC<Props> = ({
   const [newBoardDesc, setNewBoardDesc] = useState('');
   const [previewItem, setPreviewItem] = useState<CanvasCard | null>(null);
   const [menu, setMenu] = useState<'settings' | 'account' | null>(null);
-  const [profileName, setProfileName] = useState(() => localStorage.getItem(PROFILE_KEY) || 'Kreator');
+  const [localProfileName, setLocalProfileName] = useState(() => localStorage.getItem(PROFILE_KEY) || 'Kreator');
+  const profileName = profileNameProp ?? localProfileName;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -306,8 +329,12 @@ export const Homepage: React.FC<Props> = ({
   };
 
   const saveProfile = (name: string) => {
-    setProfileName(name);
-    localStorage.setItem(PROFILE_KEY, name);
+    setLocalProfileName(name);
+    if (onUpdateProfileName) {
+      onUpdateProfileName(name);
+    } else {
+      localStorage.setItem(PROFILE_KEY, name);
+    }
   };
 
   const dropProps = (id: string) => ({
@@ -346,12 +373,41 @@ export const Homepage: React.FC<Props> = ({
       <header className="relative z-20 flex h-14 shrink-0 items-center justify-between px-5">
         <div className="flex items-center gap-2.5">
           <span className="text-[19px] font-semibold tracking-tight text-neutral-100">Reftha</span>
-          <span className="rounded-full border border-white/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-neutral-400">
-            Lokal
-          </span>
+          {cloudUser ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-neutral-300">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  syncStatus === 'saving'
+                    ? 'bg-amber-400 animate-pulse'
+                    : syncStatus === 'error'
+                    ? 'bg-red-400'
+                    : 'bg-emerald-400'
+                }`}
+              />
+              {syncStatus === 'saving'
+                ? 'Menyimpan...'
+                : syncStatus === 'error'
+                ? 'Sync Error'
+                : 'Cloud'}
+            </span>
+          ) : (
+            <span className="rounded-full border border-white/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-neutral-400">
+              Lokal
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
+          {!cloudUser && canUseCloud && onOpenAuth && (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="mr-1 inline-flex h-8 items-center gap-1.5 rounded-full border border-indigo-400/30 bg-indigo-500/15 px-3 text-[12px] font-medium text-indigo-200 hover:bg-indigo-500/25 transition-colors cursor-pointer"
+            >
+              <Cloud className="h-3.5 w-3.5" />
+              <span>Masuk Cloud</span>
+            </button>
+          )}
           <div className="relative">
             <button
               type="button"
@@ -417,6 +473,12 @@ export const Homepage: React.FC<Props> = ({
             </button>
             {menu === 'account' && (
               <div className={`absolute right-0 top-11 w-72 rounded-2xl p-4 ${glassBase} bg-[rgba(24,24,27,0.92)]`}>
+                {cloudUser?.email && (
+                  <div className="mb-3 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-500">Akun Cloud</p>
+                    <p className="truncate text-[12px] font-medium text-neutral-200">{cloudUser.email}</p>
+                  </div>
+                )}
                 <p className="text-[12px] text-neutral-400">Nama profil</p>
                 <input
                   value={profileName}
@@ -429,8 +491,56 @@ export const Homepage: React.FC<Props> = ({
                     <span>Total referensi</span>
                     <span className="text-neutral-200">{boards.reduce((n, b) => n + b.cards.length, 0) + inbox.length}</span>
                   </div>
-                  <div className="flex justify-between"><span>Penyimpanan lokal</span><span className="text-neutral-200">{storageKb} KB</span></div>
+                  <div className="flex justify-between">
+                    <span>Penyimpanan</span>
+                    <span className="text-neutral-200">{cloudUser ? 'Cloud (Supabase)' : `${storageKb} KB lokal`}</span>
+                  </div>
                 </div>
+
+                {(cloudUser || (canUseCloud && onOpenAuth)) && (
+                  <div className="mt-4 space-y-2 border-t border-white/[0.08] pt-3">
+                    {cloudUser && hasLocalData && onImportLocalToCloud && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onImportLocalToCloud();
+                          setMenu(null);
+                          showToast('Data lokal diimpor ke akun cloud');
+                        }}
+                        className="flex h-8 w-full items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] text-[12px] text-neutral-200 hover:bg-white/[0.08] transition-colors cursor-pointer"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>Impor data lokal ke cloud</span>
+                      </button>
+                    )}
+
+                    {cloudUser && onSignOut ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenu(null);
+                          onSignOut();
+                        }}
+                        className="flex h-8 w-full items-center justify-center gap-1.5 rounded-xl border border-red-500/25 bg-red-500/10 text-[12px] text-red-200 hover:bg-red-500/20 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>Keluar</span>
+                      </button>
+                    ) : canUseCloud && onOpenAuth ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenu(null);
+                          onOpenAuth();
+                        }}
+                        className="flex h-8 w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 text-[12px] font-medium text-white hover:bg-indigo-500 transition-colors cursor-pointer"
+                      >
+                        <Cloud className="h-3.5 w-3.5" />
+                        <span>Masuk / Daftar Cloud</span>
+                      </button>
+                    ) : null}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -532,7 +642,22 @@ export const Homepage: React.FC<Props> = ({
 
           <div className="mt-2 flex items-center justify-between border-t border-white/[0.06] px-2 pt-3 text-[11px] text-neutral-500">
             <span className="flex items-center gap-1.5">
-              <HardDrive className="h-3.5 w-3.5" /> {storageKb} KB tersimpan lokal
+              {cloudUser ? (
+                <>
+                  <Cloud className="h-3.5 w-3.5 text-indigo-300" />
+                  <span>
+                    {syncStatus === 'saving'
+                      ? 'Menyinkronkan...'
+                      : syncStatus === 'error'
+                      ? 'Gagal sinkron'
+                      : 'Tersimpan di Cloud'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <HardDrive className="h-3.5 w-3.5" /> {storageKb} KB tersimpan lokal
+                </>
+              )}
             </span>
             <button type="button" onClick={onExportData} className="hover:text-neutral-200 cursor-pointer" title="Backup JSON">
               <Download className="h-3.5 w-3.5" />

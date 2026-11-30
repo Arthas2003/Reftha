@@ -1,18 +1,51 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import type { Board, CanvasCard, CanvasTool, CardType } from './types';
-import { loadBoards, saveBoards, loadActiveBoardId, saveActiveBoardId } from './utils/storage';
+import {
+  INITIAL_BOARDS,
+  loadBoards,
+  saveBoards,
+  loadActiveBoardId,
+  saveActiveBoardId
+} from './utils/storage';
 import { Toolbar } from './components/Toolbar';
 import { Canvas } from './components/Canvas';
 import { AddCardModal } from './components/AddCardModal';
 import { LiquidGlassProvider } from './utils/liquidGlass';
 import { Homepage, INBOX_TARGET } from './components/Homepage';
+import { AuthScreen } from './components/AuthScreen';
 import { loadInbox, saveInbox, placeCardOnBoard } from './utils/capture';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
+import {
+  cloneWorkspaceWithFreshIds,
+  createCloudId,
+  loadCloudPreferences,
+  loadCloudWorkspace,
+  saveCloudPreferences,
+  seedInitialCloudWorkspace,
+  syncWorkspaceDiff,
+  type WorkspaceSnapshot
+} from './utils/cloudSync';
+
+const PROFILE_KEY = 'reftha_profile_name';
+
+export type SyncStatus = 'local' | 'synced' | 'saving' | 'error';
 
 export const App: React.FC = () => {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authChecked, setAuthChecked] = useState(!isSupabaseConfigured);
+  const [localGuestMode, setLocalGuestMode] = useState(!isSupabaseConfigured);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
+
   const [boards, setBoards] = useState<Board[]>(() => loadBoards());
-  const [activeBoardId, setActiveBoardId] = useState<string>(() => loadActiveBoardId(boards));
+  const [activeBoardId, setActiveBoardId] = useState<string>(() => loadActiveBoardId(loadBoards()));
   const [view, setView] = useState<'home' | 'board'>('home');
   const [inbox, setInbox] = useState<CanvasCard[]>(() => loadInbox());
+  const [profileName, setProfileName] = useState<string>(
+    () => localStorage.getItem(PROFILE_KEY) || 'Kreator'
+  );
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [addModalTab, setAddModalTab] = useState<CardType>('youtube');
   const [activeTool, setActiveTool] = useState<CanvasTool>('select');
@@ -21,6 +54,116 @@ export const App: React.FC = () => {
   // Undo & Redo History Stacks (Ctrl+Z / Ctrl+Y)
   const [undoStack, setUndoStack] = useState<CanvasCard[][]>([]);
   const [redoStack, setRedoStack] = useState<CanvasCard[][]>([]);
+
+  const loadedUserIdRef = useRef<string | null>(null);
+  const lastSyncedSnapshotRef = useRef<{ userId: string; snapshot: WorkspaceSnapshot } | null>(null);
+
+  // Listen to Supabase auth session
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) {
+      setAuthChecked(true);
+      return;
+    }
+
+    let mounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setSession(data.session ?? null);
+      if (data.session) {
+        setLocalGuestMode(false);
+      }
+      setAuthChecked(true);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return;
+      setSession(nextSession);
+      if (nextSession) {
+        setLocalGuestMode(false);
+        setAuthModalOpen(false);
+      } else {
+        loadedUserIdRef.current = null;
+        lastSyncedSnapshotRef.current = null;
+        setSyncStatus('local');
+      }
+    });
+
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  // Load workspace from Supabase whenever a user signs in
+  useEffect(() => {
+    const user = session?.user;
+    if (!user || !isSupabaseConfigured) return;
+    if (loadedUserIdRef.current === user.id) return;
+
+    let cancelled = false;
+    loadedUserIdRef.current = user.id;
+    setCloudLoading(true);
+    setSyncStatus('saving');
+
+    (async () => {
+      try {
+        const [workspace, prefs] = await Promise.all([
+          loadCloudWorkspace(user.id),
+          loadCloudPreferences(user.id)
+        ]);
+        if (cancelled) return;
+
+        let nextBoards = workspace.boards;
+        let nextInbox = workspace.inbox;
+
+        if (workspace.isEmptyAccount) {
+          const seeded = await seedInitialCloudWorkspace(user.id);
+          if (cancelled) return;
+          nextBoards = seeded.boards;
+          nextInbox = seeded.inbox;
+        }
+
+        lastSyncedSnapshotRef.current = {
+          userId: user.id,
+          snapshot: { boards: nextBoards, inbox: nextInbox }
+        };
+
+        setBoards(nextBoards);
+        setInbox(nextInbox);
+
+        const resolvedActiveId =
+          prefs?.activeBoardId && nextBoards.some((b) => b.id === prefs.activeBoardId)
+            ? prefs.activeBoardId
+            : nextBoards[0]?.id || '';
+        setActiveBoardId(resolvedActiveId);
+
+        const metaName =
+          typeof user.user_metadata?.full_name === 'string'
+            ? user.user_metadata.full_name
+            : user.email?.split('@')[0];
+        const resolvedName = prefs?.profileName || metaName || 'Kreator';
+        setProfileName(resolvedName);
+
+        if (!prefs) {
+          void saveCloudPreferences(user.id, {
+            profileName: resolvedName,
+            activeBoardId: resolvedActiveId
+          });
+        }
+
+        setSyncStatus('synced');
+      } catch (err) {
+        console.error('Failed to load cloud workspace:', err);
+        if (!cancelled) setSyncStatus('error');
+      } finally {
+        if (!cancelled) setCloudLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user]);
 
   // Current active board
   const activeBoard = boards.find((b) => b.id === activeBoardId) || boards[0];
@@ -107,22 +250,116 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [handleUndo, handleRedo]);
 
-  // Save boards whenever updated (debounced to avoid blocking main thread on mouse moves)
+  // Local mode persistence (only when NOT signed into cloud so accounts stay isolated)
   useEffect(() => {
+    if (session?.user) return;
     const timer = setTimeout(() => {
       saveBoards(boards);
     }, 350);
     return () => clearTimeout(timer);
-  }, [boards]);
+  }, [boards, session?.user]);
 
-  // Save active board ID
   useEffect(() => {
+    if (session?.user) {
+      if (activeBoardId && !cloudLoading) {
+        void saveCloudPreferences(session.user.id, { activeBoardId });
+      }
+      return;
+    }
     saveActiveBoardId(activeBoardId);
-  }, [activeBoardId]);
+  }, [activeBoardId, session?.user, cloudLoading]);
 
   useEffect(() => {
+    if (session?.user) return;
     saveInbox(inbox);
-  }, [inbox]);
+  }, [inbox, session?.user]);
+
+  // Cloud incremental sync (boards, cards, inbox, and Storage media upload)
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId || cloudLoading) return;
+    const last = lastSyncedSnapshotRef.current;
+    if (!last || last.userId !== userId) return;
+
+    setSyncStatus('saving');
+    const timer = window.setTimeout(async () => {
+      const latestPrev = lastSyncedSnapshotRef.current;
+      if (!latestPrev || latestPrev.userId !== userId) return;
+
+      const currentSnapshot: WorkspaceSnapshot = { boards, inbox };
+      try {
+        const { uploadedMediaCards } = await syncWorkspaceDiff(
+          userId,
+          latestPrev.snapshot,
+          currentSnapshot
+        );
+
+        let finalBoards = boards;
+        let finalInbox = inbox;
+
+        if (uploadedMediaCards.size > 0) {
+          finalBoards = boards.map((b) => ({
+            ...b,
+            cards: b.cards.map((c) => uploadedMediaCards.get(c.id) || c)
+          }));
+          finalInbox = inbox.map((c) => uploadedMediaCards.get(c.id) || c);
+
+          lastSyncedSnapshotRef.current = {
+            userId,
+            snapshot: { boards: finalBoards, inbox: finalInbox }
+          };
+          setBoards(finalBoards);
+          setInbox(finalInbox);
+        } else {
+          lastSyncedSnapshotRef.current = {
+            userId,
+            snapshot: currentSnapshot
+          };
+        }
+
+        setSyncStatus('synced');
+      } catch (err) {
+        console.error('Cloud sync failed:', err);
+        setSyncStatus('error');
+      }
+    }, 500);
+
+    return () => window.clearTimeout(timer);
+  }, [boards, inbox, session?.user?.id, cloudLoading]);
+
+  const handleUpdateProfileName = (nextName: string) => {
+    setProfileName(nextName);
+    if (session?.user) {
+      void saveCloudPreferences(session.user.id, { profileName: nextName });
+    } else {
+      localStorage.setItem(PROFILE_KEY, nextName);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    loadedUserIdRef.current = null;
+    lastSyncedSnapshotRef.current = null;
+    setSession(null);
+    setView('home');
+    const localB = loadBoards();
+    setBoards(localB);
+    setActiveBoardId(loadActiveBoardId(localB));
+    setInbox(loadInbox());
+    setProfileName(localStorage.getItem(PROFILE_KEY) || 'Kreator');
+    setSyncStatus('local');
+  };
+
+  const handleImportLocalToCloud = () => {
+    if (!session?.user) return;
+    const localBoards = loadBoards();
+    const localInbox = loadInbox();
+    const cloned = cloneWorkspaceWithFreshIds(localBoards, localInbox);
+    setBoards((prev) => [...prev, ...cloned.boards]);
+    setInbox((prev) => [...cloned.inbox, ...prev]);
+  };
 
   // Homepage: quick capture into Inbox or straight into a collection
   const addCardsToBoard = (cards: CanvasCard[], boardId: string) => {
@@ -245,7 +482,7 @@ export const App: React.FC = () => {
   // Board operations
   const handleCreateBoard = (name: string, description?: string) => {
     const newBoard: Board = {
-      id: `board-${Date.now()}`,
+      id: createCloudId('board'),
       name,
       description: description?.trim() || undefined,
       viewport: { x: 100, y: 100, zoom: 1 },
@@ -285,10 +522,39 @@ export const App: React.FC = () => {
     downloadAnchor.remove();
   };
 
+  if (isSupabaseConfigured && !authChecked) {
+    return (
+      <div className="fixed inset-0 grid place-items-center bg-[#0b0b0c] text-neutral-300 text-sm">
+        Memuat sesi Reftha...
+      </div>
+    );
+  }
+
+  if (isSupabaseConfigured && !session && !localGuestMode) {
+    return (
+      <LiquidGlassProvider>
+        <AuthScreen onContinueLocal={() => setLocalGuestMode(true)} />
+      </LiquidGlassProvider>
+    );
+  }
+
+  if (cloudLoading) {
+    return (
+      <div className="fixed inset-0 grid place-items-center bg-[#0b0b0c] text-neutral-300 text-sm">
+        Menyinkronkan workspace cloud...
+      </div>
+    );
+  }
+
+  const safeActiveBoard = activeBoard || INITIAL_BOARDS[0];
+  const hasLocalData = Boolean(
+    localStorage.getItem('reftha_boards_data_v1') || localStorage.getItem('reftha_inbox_v1')
+  );
+
   // Calculate center of screen in canvas coordinates
   const canvasCenter = {
-    x: (-activeBoard.viewport.x + window.innerWidth / 2) / activeBoard.viewport.zoom - 180,
-    y: (-activeBoard.viewport.y + window.innerHeight / 2) / activeBoard.viewport.zoom - 150
+    x: (-safeActiveBoard.viewport.x + window.innerWidth / 2) / safeActiveBoard.viewport.zoom - 180,
+    y: (-safeActiveBoard.viewport.y + window.innerHeight / 2) / safeActiveBoard.viewport.zoom - 150
   };
 
   return (
@@ -303,56 +569,77 @@ export const App: React.FC = () => {
           onMoveInboxItem={handleMoveInboxItem}
           onDeleteInboxItem={(id) => setInbox((prev) => prev.filter((c) => c.id !== id))}
           onExportData={handleExportData}
+          cloudUser={
+            session?.user
+              ? {
+                  id: session.user.id,
+                  email: session.user.email,
+                  name: profileName
+                }
+              : null
+          }
+          syncStatus={syncStatus}
+          canUseCloud={isSupabaseConfigured}
+          hasLocalData={hasLocalData}
+          profileName={profileName}
+          onUpdateProfileName={handleUpdateProfileName}
+          onOpenAuth={() => setAuthModalOpen(true)}
+          onSignOut={handleSignOut}
+          onImportLocalToCloud={handleImportLocalToCloud}
         />
       ) : (
-      <div className="relative w-screen h-screen overflow-hidden bg-[#0b0b0c] font-sans">
-        <Toolbar
-          onGoHome={() => setView('home')}
-          boards={boards}
-          activeBoardId={activeBoardId}
-          onSelectBoard={setActiveBoardId}
-          onCreateBoard={handleCreateBoard}
-          onOpenAddModal={handleOpenAddModal}
-          activeTool={activeTool}
-          onSelectTool={setActiveTool}
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          zoom={activeBoard.viewport.zoom}
-          onZoomIn={handleZoomIn}
-          onZoomOut={handleZoomOut}
-          onResetZoom={handleResetZoom}
-          onExportData={handleExportData}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          canUndo={undoStack.length > 0}
-          canRedo={redoStack.length > 0}
-        />
+        <div className="relative w-screen h-screen overflow-hidden bg-[#0b0b0c] font-sans">
+          <Toolbar
+            onGoHome={() => setView('home')}
+            boards={boards}
+            activeBoardId={safeActiveBoard.id}
+            onSelectBoard={setActiveBoardId}
+            onCreateBoard={handleCreateBoard}
+            onOpenAddModal={handleOpenAddModal}
+            activeTool={activeTool}
+            onSelectTool={setActiveTool}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            zoom={safeActiveBoard.viewport.zoom}
+            onZoomIn={handleZoomIn}
+            onZoomOut={handleZoomOut}
+            onResetZoom={handleResetZoom}
+            onExportData={handleExportData}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            canUndo={undoStack.length > 0}
+            canRedo={redoStack.length > 0}
+          />
 
-        <Canvas
-          cards={activeBoard.cards}
-          onUpdateCard={handleUpdateCard}
-          onUpdateCards={handleUpdateCards}
-          onDeleteCard={handleDeleteCard}
-          onDeleteCards={handleDeleteCards}
-          onAddCard={handleAddCard}
-          onPushUndoSnapshot={pushUndoSnapshot}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          viewport={activeBoard.viewport}
-          onViewportChange={handleViewportChange}
-          searchQuery={searchQuery}
-          activeTool={activeTool}
-          onSelectTool={setActiveTool}
-        />
+          <Canvas
+            cards={safeActiveBoard.cards}
+            onUpdateCard={handleUpdateCard}
+            onUpdateCards={handleUpdateCards}
+            onDeleteCard={handleDeleteCard}
+            onDeleteCards={handleDeleteCards}
+            onAddCard={handleAddCard}
+            onPushUndoSnapshot={pushUndoSnapshot}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            viewport={safeActiveBoard.viewport}
+            onViewportChange={handleViewportChange}
+            searchQuery={searchQuery}
+            activeTool={activeTool}
+            onSelectTool={setActiveTool}
+          />
 
-        <AddCardModal
-          isOpen={isAddModalOpen}
-          initialTab={addModalTab}
-          onClose={() => setIsAddModalOpen(false)}
-          onAddCard={handleAddCard}
-          canvasCenter={canvasCenter}
-        />
-      </div>
+          <AddCardModal
+            isOpen={isAddModalOpen}
+            initialTab={addModalTab}
+            onClose={() => setIsAddModalOpen(false)}
+            onAddCard={handleAddCard}
+            canvasCenter={canvasCenter}
+          />
+        </div>
+      )}
+
+      {authModalOpen && isSupabaseConfigured && (
+        <AuthScreen isModal onClose={() => setAuthModalOpen(false)} />
       )}
     </LiquidGlassProvider>
   );
