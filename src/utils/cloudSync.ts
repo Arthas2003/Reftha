@@ -40,6 +40,19 @@ interface CardRow {
   updated_at?: string;
 }
 
+export function formatCloudError(err: unknown): string {
+  if (!err) return 'Gagal menyinkronkan ke cloud.';
+  if (typeof err === 'string') return err;
+  if (typeof err === 'object') {
+    const obj = err as { message?: string; details?: string; hint?: string; code?: string };
+    const parts = [obj.message, obj.details, obj.hint].filter(Boolean);
+    if (parts.length > 0) {
+      return obj.code ? `[${obj.code}] ${parts.join(' — ')}` : parts.join(' — ');
+    }
+  }
+  return 'Gagal menyinkronkan ke cloud.';
+}
+
 export function createCloudId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID()}`;
@@ -94,7 +107,7 @@ function cardToRow(card: CanvasCard, userId: string, boardId: string | null): Ca
     width: Number.isFinite(width) && width > 0 ? width : 280,
     height: height !== undefined && Number.isFinite(height) ? height : null,
     data: rest as Record<string, unknown>,
-    created_at: Number.isFinite(createdAt) ? createdAt : Date.now(),
+    created_at: Number.isFinite(createdAt) ? Math.round(createdAt) : Date.now(),
     updated_at: new Date().toISOString()
   };
 }

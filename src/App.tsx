@@ -19,6 +19,7 @@ import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   cloneWorkspaceWithFreshIds,
   createCloudId,
+  formatCloudError,
   loadCloudPreferences,
   loadCloudWorkspace,
   saveCloudPreferences,
@@ -38,6 +39,8 @@ export const App: React.FC = () => {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [cloudLoading, setCloudLoading] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncRetryTick, setSyncRetryTick] = useState(0);
 
   const [boards, setBoards] = useState<Board[]>(() => loadBoards());
   const [activeBoardId, setActiveBoardId] = useState<string>(() => loadActiveBoardId(loadBoards()));
@@ -152,9 +155,14 @@ export const App: React.FC = () => {
         }
 
         setSyncStatus('synced');
+        setSyncError(null);
       } catch (err) {
         console.error('Failed to load cloud workspace:', err);
-        if (!cancelled) setSyncStatus('error');
+        if (!cancelled) {
+          loadedUserIdRef.current = null;
+          setSyncStatus('error');
+          setSyncError(formatCloudError(err));
+        }
       } finally {
         if (!cancelled) setCloudLoading(false);
       }
@@ -163,7 +171,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [session?.user]);
+  }, [session?.user, syncRetryTick]);
 
   // Current active board
   const activeBoard = boards.find((b) => b.id === activeBoardId) || boards[0];
@@ -318,14 +326,16 @@ export const App: React.FC = () => {
         }
 
         setSyncStatus('synced');
+        setSyncError(null);
       } catch (err) {
         console.error('Cloud sync failed:', err);
         setSyncStatus('error');
+        setSyncError(formatCloudError(err));
       }
     }, 500);
 
     return () => window.clearTimeout(timer);
-  }, [boards, inbox, session?.user?.id, cloudLoading]);
+  }, [boards, inbox, session?.user?.id, cloudLoading, syncRetryTick]);
 
   const handleUpdateProfileName = (nextName: string) => {
     setProfileName(nextName);
@@ -579,6 +589,14 @@ export const App: React.FC = () => {
               : null
           }
           syncStatus={syncStatus}
+          syncError={syncError}
+          onRetrySync={() => {
+            if (!lastSyncedSnapshotRef.current) {
+              loadedUserIdRef.current = null;
+            }
+            setSyncError(null);
+            setSyncRetryTick((t) => t + 1);
+          }}
           canUseCloud={isSupabaseConfigured}
           hasLocalData={hasLocalData}
           profileName={profileName}

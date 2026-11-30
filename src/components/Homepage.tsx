@@ -51,6 +51,8 @@ interface Props {
   onExportData: () => void;
   cloudUser?: { id: string; email?: string; name?: string } | null;
   syncStatus?: SyncStatus;
+  syncError?: string | null;
+  onRetrySync?: () => void;
   canUseCloud?: boolean;
   hasLocalData?: boolean;
   profileName?: string;
@@ -143,6 +145,8 @@ export const Homepage: React.FC<Props> = ({
   onExportData,
   cloudUser = null,
   syncStatus = 'local',
+  syncError = null,
+  onRetrySync,
   canUseCloud = false,
   hasLocalData = false,
   profileName: profileNameProp,
@@ -165,7 +169,7 @@ export const Homepage: React.FC<Props> = ({
   const [newBoardName, setNewBoardName] = useState('');
   const [newBoardDesc, setNewBoardDesc] = useState('');
   const [previewItem, setPreviewItem] = useState<CanvasCard | null>(null);
-  const [menu, setMenu] = useState<'settings' | 'account' | null>(null);
+  const [menu, setMenu] = useState<'settings' | 'account' | 'syncError' | null>(null);
   const [localProfileName, setLocalProfileName] = useState(() => localStorage.getItem(PROFILE_KEY) || 'Kreator');
   const profileName = profileNameProp ?? localProfileName;
 
@@ -374,22 +378,56 @@ export const Homepage: React.FC<Props> = ({
         <div className="flex items-center gap-2.5">
           <span className="text-[19px] font-semibold tracking-tight text-neutral-100">Reftha</span>
           {cloudUser ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-neutral-300">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  syncStatus === 'saving'
-                    ? 'bg-amber-400 animate-pulse'
-                    : syncStatus === 'error'
-                    ? 'bg-red-400'
-                    : 'bg-emerald-400'
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  if (syncStatus === 'error') {
+                    setMenu(menu === 'syncError' ? null : 'syncError');
+                  }
+                }}
+                title={syncError || 'Status sinkronisasi cloud'}
+                className={`inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-neutral-300 ${
+                  syncStatus === 'error' ? 'hover:border-red-400/40 hover:bg-red-500/10 cursor-pointer' : ''
                 }`}
-              />
-              {syncStatus === 'saving'
-                ? 'Menyimpan...'
-                : syncStatus === 'error'
-                ? 'Sync Error'
-                : 'Cloud'}
-            </span>
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    syncStatus === 'saving'
+                      ? 'bg-amber-400 animate-pulse'
+                      : syncStatus === 'error'
+                      ? 'bg-red-400'
+                      : 'bg-emerald-400'
+                  }`}
+                />
+                {syncStatus === 'saving'
+                  ? 'Menyimpan...'
+                  : syncStatus === 'error'
+                  ? 'Sync Error'
+                  : 'Cloud'}
+              </button>
+
+              {menu === 'syncError' && syncStatus === 'error' && (
+                <div className={`absolute left-0 top-8 w-80 rounded-2xl p-3.5 text-left ${glassBase} bg-[rgba(24,24,27,0.95)]`}>
+                  <p className="text-[12px] font-semibold text-red-300">Detail Sync Error</p>
+                  <p className="mt-1.5 break-words rounded-xl border border-red-500/20 bg-red-500/10 p-2 text-[11px] text-red-200 select-text">
+                    {syncError || 'Gagal terhubung ke database Supabase.'}
+                  </p>
+                  {onRetrySync && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenu(null);
+                        onRetrySync();
+                      }}
+                      className="mt-2.5 h-8 w-full rounded-xl bg-white/[0.1] hover:bg-white/[0.16] text-[12px] font-medium text-white transition-colors cursor-pointer"
+                    >
+                      Coba Sinkron Ulang
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           ) : (
             <span className="rounded-full border border-white/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-neutral-400">
               Lokal
